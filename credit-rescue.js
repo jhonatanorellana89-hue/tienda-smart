@@ -58,7 +58,7 @@
       for(const name of names){
         try{
           const rows=await readStore(db,name);
-          report.indexedDB[name]=name==='pendingOps'?safeOperations(rows):clean(name==='meta'?rows.filter(row=>['syncReceiptLogV1','lastLocalSaleV1','queueAuthoritativeV1','incrementalOrderHeadsV1'].includes(row.key)):rows);
+          report.indexedDB[name]=name==='pendingOps'?safeOperations(rows):clean(name==='meta'?rows.filter(row=>['syncReceiptLogV1','lastLocalSaleV1','queueAuthoritativeV1','incrementalOrderHeadsV1'].includes(row.key)||String(row.key||'').startsWith('creditMonthEvidenceV1:')):rows);
         }catch(error){report.errors.push({source:'IndexedDB:'+name,message:String(error.message||error)});}
       }
     }catch(error){report.errors.push({source:'IndexedDB',message:String(error.message||error)});}
