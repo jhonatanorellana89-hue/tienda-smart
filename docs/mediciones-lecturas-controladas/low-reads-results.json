@@ -1,0 +1,31 @@
+{
+  "passed": 16,
+  "tests": [
+    "inicio consulta día completo, cambios y tablas acotadas sin descargar 35000 ventas",
+    "volver a foco veinte veces no reinicia red, crea listeners ni repite lecturas",
+    "cache local conserva toda la historia cuando filas salen de consultas limitadas",
+    "archivo se consulta sólo al pulsar, en páginas de 200 y sin duplicar doble petición",
+    "un fallo de guardado no avanza cursor ni da por guardada la página al reintentar",
+    "cambio a modo local durante consulta ignora resultado tardío y conserva cursor",
+    "consulta de cliente filtra por ID, preserva saldo y no inventa abonos",
+    "cuota persiste al recargar y no se levanta por una respuesta ajena",
+    "cuota de otro proyecto y pausa corrupta no se aplican a esta caja",
+    "medianoche renueva sólo consultas del día y conserva las demás suscripciones",
+    "cuota de lectura permite enviar un crédito durable cuando Firebase acepta escrituras",
+    "reanuda escrituras tras recarga con ruta verificada sin abrir lecturas ni adivinar destino",
+    "sin ruta verificada no inicia escrituras a otro proyecto durante cuota de lectura",
+    "cuota de escritura se conserva por separado y no bloquea las consultas",
+    "actualización manual acotada registra cuota de lectura sin pausar escrituras",
+    "SDK termina de habilitar cache entre pestañas antes de iniciar consultas"
+  ],
+  "measurement": {
+    "syntheticSales": 35000,
+    "syntheticStockMovements": 8000,
+    "baselineInitialDocuments": 45840,
+    "newInitialDocuments": 3340,
+    "automaticQueries": 14,
+    "todayIncluded": 1000
+  },
+  "errors": [],
+  "externalRequests": 0
+}

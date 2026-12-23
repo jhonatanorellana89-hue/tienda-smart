@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'tiendasmart-github-v11';
+const CACHE_NAME = 'tiendasmart-github-v12';
 const APP_SHELL = [
   './',
   './index.html',
@@ -10,6 +10,7 @@ const APP_SHELL = [
   './assets/icon-512.png',
   './pos-offline.js',
   './credit-rescue.js',
+  './cloud-read-policy.js',
   './libs/app-tailwind.css',
   './libs/lucide-0.468.0.min.js',
   './libs/xlsx.full.min.js',

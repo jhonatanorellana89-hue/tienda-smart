@@ -83,16 +83,16 @@ const origin=process.env.TIENDA_TEST_ORIGIN||'http://127.0.0.1:8765',out=path.re
     return {sendCalls,queue:pendingOps.length,receipts:syncReceipts.length,receiptId:syncReceipts[0].id};
    });assert.deepEqual(result,{sendCalls:2,queue:0,receipts:1,receiptId:'OP-SAME'});
   });
-  await test('ventas recientes se muestran antes de terminar el archivo y no se borran al salir del límite',async page=>{
+  await test('ventas recientes y cambios limitados se consultan sin abrir todo el archivo ni borrar salidas del límite',async page=>{
    const result=await page.evaluate(async()=>{
     localStorage.setItem(WORK_MODE_KEY,'auto');db={};cloudRouteReady=true;cloudWritesReady=true;window.recentCallback=null;window.archiveCallback=null;window.recentLimit=0;
-    subcolRef=name=>({orderBy:(field,order)=>({limit:count=>({onSnapshot:(options,next)=>{recentLimit=count;recentCallback=next;return ()=>{};}})}),onSnapshot:(options,next)=>{if(name==='sales') archiveCallback=next;return ()=>{};}});
+    subcolRef=name=>({orderBy:(field,order)=>({limit:count=>({onSnapshot:(options,next)=>{if(name==='sales'&&field==='date'){recentLimit=count;recentCallback=next;}if(name==='sales'&&field==='updatedAt')archiveCallback=next;return ()=>{};}})}),onSnapshot:(options,next)=>{if(name==='sales') archiveCallback=next;return ()=>{};}});
     await startFirestoreSync();const archiveBefore=!!archiveCallback;const sale={id:'REMOTE-NEW',date:new Date().toISOString(),total:12,items:[]};
     recentCallback({metadata:{fromCache:false},docChanges:()=>[{type:'added',doc:{id:sale.id,data:()=>sale}}]});
     openModal('modal-gestion');renderGestionList();const shown=$('#gestion-list').textContent.includes('REMOTE-NEW');
     recentCallback({metadata:{fromCache:false},docChanges:()=>[{type:'removed',doc:{id:sale.id,data:()=>sale}}]});
     return {recentLimit,archiveBefore,archiveAfter:!!archiveCallback,shown,retained:STATE.sales.some(s=>s.id===sale.id),queue:pendingOps.length};
-   });assert.deepEqual(result,{recentLimit:80,archiveBefore:false,archiveAfter:true,shown:true,retained:true,queue:0});
+   });assert.deepEqual(result,{recentLimit:80,archiveBefore:true,archiveAfter:true,shown:true,retained:true,queue:0});
   });
   await test('una venta confirmada se visualiza en otro equipo antes de recibir todo el historial',async sender=>{
    const receiverContext=await browser.newContext({viewport:{width:412,height:915},serviceWorkers:'block'});
@@ -102,7 +102,7 @@ const origin=process.env.TIENDA_TEST_ORIGIN||'http://127.0.0.1:8765',out=path.re
     const receiver=await receiverContext.newPage();receiver.on('pageerror',e=>errors.push(String(e)));await receiver.goto(origin+'/tienda-smart/');await receiver.waitForFunction(()=>document.querySelector('#search-inv').dataset.fastSearchBound==='1');
     await receiver.evaluate(async()=>{
      localStorage.setItem(WORK_MODE_KEY,'auto');db={};cloudRouteReady=true;cloudWritesReady=true;
-     subcolRef=name=>({orderBy:()=>({limit:()=>({onSnapshot:(options,next)=>{window.receiveRecent=next;return ()=>{};}})}),onSnapshot:(options,next)=>{if(name==='sales') window.receiveArchive=next;return ()=>{};}});await startFirestoreSync();openModal('modal-gestion');
+     subcolRef=name=>({orderBy:field=>({limit:()=>({onSnapshot:(options,next)=>{if(name==='sales'&&field==='date')window.receiveRecent=next;if(name==='sales'&&field==='updatedAt')window.receiveArchive=next;return ()=>{};}})}),onSnapshot:(options,next)=>{if(name==='sales') window.receiveArchive=next;return ()=>{};}});await startFirestoreSync();openModal('modal-gestion');
     });
     await sender.exposeFunction('deliverSales',rows=>receiver.evaluate(rows=>{
      const sales=rows.filter(row=>row.ref.collection==='sales');receiveRecent({metadata:{fromCache:false},docChanges:()=>sales.map(row=>({type:'added',doc:{id:row.payload.id,data:()=>row.payload}}))});renderGestionList();

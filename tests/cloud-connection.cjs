@@ -21,13 +21,13 @@ const artifacts=path.resolve(__dirname,'../work/test-results');fs.mkdirSync(arti
   localStorage.setItem(WORK_MODE_KEY,'auto');db={enableNetwork:async()=>{window.enableCalls++;},disableNetwork:async()=>{window.disableCalls++;}};
   window.enableCalls=0;window.disableCalls=0;ensureFirebaseLoaded=async()=>true;initFirebase=()=>{};resolveDbCollectionName=async()=>{};
   migrateOldDataToSubcollections=async()=>{};window.listenerCounts={};window.listeners={};
-  subcolRef=name=>({onSnapshot:(options,next,error)=>{if(!options.includeMetadataChanges) throw new Error('Faltan metadatos');listenerCounts[name]=(listenerCounts[name]||0)+1;listeners[name]={next,error};return ()=>{};}});
+  subcolRef=name=>({orderBy(){return this;},limit(){return this;},onSnapshot:(options,next,error)=>{if(!options.includeMetadataChanges) throw new Error('Faltan metadatos');listenerCounts[name]=(listenerCounts[name]||0)+1;const callbacks=listeners[name]?.callbacks||[];callbacks.push({next,error});listeners[name]={callbacks,next:snapshot=>callbacks.forEach(cb=>cb.next(snapshot)),error};return ()=>{};}});
   window.serverSnapshots=()=>Object.values(listeners).forEach(listener=>listener.next({metadata:{fromCache:false},docChanges:()=>[]}));
  });
  try{
   await test('SDK real carga Auth y Firestore en paralelo y acepta el transporte de compatibilidad',async page=>{
    const result=await page.evaluate(async()=>{
-    const loaded=await ensureFirebaseLoaded();initFirebase();const settings=db._delegate._getSettings();
+    const loaded=await ensureFirebaseLoaded();await initFirebase();const settings=db._delegate._getSettings();
     const result={loaded,version:firebase.SDK_VERSION,autoPolling:settings.experimentalAutoDetectLongPolling,fetchStreams:settings.useFetchStreams,auth:!!firebase.auth};await db.terminate();return result;
    });assert.deepEqual(result,{loaded:true,version:'9.22.2',autoPolling:true,fetchStreams:false,auth:true});
   });
@@ -68,7 +68,7 @@ const artifacts=path.resolve(__dirname,'../work/test-results');fs.mkdirSync(arti
   await test('espacio agotado para indicadores no bloquea la ruta verificada ni los envíos durables',async page=>{
    assert.deepEqual(await page.evaluate(async()=>{
     localStorage.setItem(WORK_MODE_KEY,'auto');ensureFirebaseLoaded=async()=>true;initFirebase=()=>{};let writes=0;window.metadataListeners={};
-    db={collection:col=>({doc:doc=>({get:()=>Promise.resolve({exists:false}),collection:key=>({limit:()=>({get:()=>Promise.resolve({empty:col!==DB.col})}),onSnapshot:(options,next,error)=>{metadataListeners[key]={next,error};return ()=>{};}})})})};
+    db={collection:col=>({doc:doc=>({get:()=>Promise.resolve({exists:false}),collection:key=>({limit:()=>({get:()=>Promise.resolve({empty:col!==DB.col})}),orderBy:()=>({limit:()=>({onSnapshot:(options,next,error)=>{metadataListeners[key]={next,error};return ()=>{};}})}),onSnapshot:(options,next,error)=>{metadataListeners[key]={next,error};return ()=>{};}})})})};
     const original=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if([CLOUD_ROUTE_KEY,MIGRATION_KEY,LAST_SYNC_ERROR_KEY].includes(key)) throw new DOMException('Indicadores sin espacio','QuotaExceededError');return original.call(this,key,value);};
     pendingOps=[{id:'DURABLE-ID',type:'sale',payload:{id:'SALE'},status:'pending'}];executePendingOperation=async()=>{writes++;return true;};
     try{
@@ -114,25 +114,25 @@ const artifacts=path.resolve(__dirname,'../work/test-results');fs.mkdirSync(arti
    await page.clock.install();await mockListeners(page);
    await page.evaluate(async()=>{await bootstrapCloudSync();await prepareCloudData();serverSnapshots();listeners.products.error(Object.assign(new Error('Red interrumpida'),{code:'unavailable'}));});
    await page.clock.runFor(2200);
-   assert.deepEqual(await page.evaluate(()=>({products:listenerCounts.products,others:Object.entries(listenerCounts).filter(([k])=>k!=='products').every(([,v])=>v===1),total:Object.keys(listenerCounts).length,enables:enableCalls,receipts:syncReceipts.length})),{products:2,others:true,total:11,enables:1,receipts:0});
+   assert.deepEqual(await page.evaluate(()=>({products:listenerCounts.products,others:Object.entries(listenerCounts).filter(([k])=>k!=='products').every(([k,v])=>v===(k==='sales'?2:1)),total:Object.keys(listenerCounts).length,enables:enableCalls,receipts:syncReceipts.length})),{products:2,others:true,total:11,enables:0,receipts:0});
   });
   await test('permiso rechazado muestra error y no genera reintentos continuos',async page=>{
    await page.clock.install();await mockListeners(page);
    await page.evaluate(async()=>{await bootstrapCloudSync();await prepareCloudData();serverSnapshots();listeners.products.error(Object.assign(new Error('Permiso rechazado'),{code:'permission-denied'}));});await page.clock.runFor(6500);
    assert.deepEqual(await page.evaluate(()=>({count:listenerCounts.products,retry:!!cloudRetryTimer,label:getSyncSummary().label,receipts:syncReceipts.length})),{count:1,retry:false,label:'Actualización incompleta',receipts:0});
   });
-  await test('conexión atascada con sólo caché reinicia el transporte sin duplicar suscripciones',async page=>{
+  await test('conexión con sólo caché conserva el transporte y no duplica suscripciones',async page=>{
    await page.clock.install();await mockListeners(page);
    await page.evaluate(async()=>{await bootstrapCloudSync();await prepareCloudData();Object.values(listeners).forEach(listener=>listener.next({metadata:{fromCache:true},docChanges:()=>[]}));});
    await page.clock.runFor(12500);
-   assert.deepEqual(await page.evaluate(()=>({label:getSyncSummary().label,disabled:disableCalls,enabled:enableCalls,subscriptions:Object.values(listenerCounts).every(v=>v===1),receipts:syncReceipts.length})),{label:'Reconectando a la nube',disabled:1,enabled:1,subscriptions:true,receipts:0});
+   assert.deepEqual(await page.evaluate(()=>({label:getSyncSummary().label,disabled:disableCalls,enabled:enableCalls,subscriptions:Object.entries(listenerCounts).every(([k,v])=>v===(k==='sales'?2:1)),receipts:syncReceipts.length})),{label:'Reconectando a la nube',disabled:0,enabled:0,subscriptions:true,receipts:0});
   });
   await test('recuperar Internet y volver a la app reactivan la red sin duplicar listeners',async(page,context)=>{
    await page.clock.install();await mockListeners(page);await page.evaluate(async()=>{await bootstrapCloudSync();await prepareCloudData();serverSnapshots();});
    await context.setOffline(true);assert.equal(await page.evaluate(()=>getSyncSummary().label),'Sin Internet');
    await context.setOffline(false);await page.clock.runFor(100);assert.notEqual(await page.evaluate(()=>getSyncSummary().label),'Al día');
    await page.clock.runFor(1600);await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await page.clock.runFor(100);
-   assert.deepEqual(await page.evaluate(()=>{serverSnapshots();return {enables:enableCalls,subscriptions:Object.values(listenerCounts).every(v=>v===1),label:getSyncSummary().label};}),{enables:2,subscriptions:true,label:'Al día'});
+   assert.deepEqual(await page.evaluate(()=>{serverSnapshots();return {enables:enableCalls,subscriptions:Object.entries(listenerCounts).every(([k,v])=>v===(k==='sales'?2:1)),label:getSyncSummary().label};}),{enables:1,subscriptions:true,label:'Al día'});
   });
   await test('cambiar a solo local durante el inicio cancela conexiones y reintentos tardíos',async page=>{
    assert.deepEqual(await page.evaluate(async()=>{
