@@ -12,6 +12,8 @@ const artifacts=path.resolve(__dirname,'../work/test-results');fs.mkdirSync(arti
   const page=await context.newPage();page.on('pageerror',e=>errors.push(String(e)));page.on('dialog',d=>d.dismiss());
   try{
    await page.goto(origin+'/tienda-smart/');await page.waitForFunction(()=>document.querySelector('#search-inv').dataset.fastSearchBound==='1');
+   // Terminar el trabajo del primer pintado antes de cambiar de local a nube en el fixture.
+   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>setTimeout(resolve,0)))));
    await action(page,context);tests.push(name);console.log('PASS',name);
   }finally{await context.close();}
  };

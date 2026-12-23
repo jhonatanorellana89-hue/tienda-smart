@@ -1,0 +1,19 @@
+{
+  "passed": 12,
+  "tests": [
+    "rescata memoria, base actual, instantánea y respaldo anterior sin elegir ni cambiar saldos",
+    "exportación comprimida recupera el mismo JSON y excluye PIN, personal y sesión",
+    "la instantánea antigua serializada conserva importes y excluye credenciales internas",
+    "si falla compresión conserva un JSON descargable completo",
+    "una lectura fallida conserva las demás fuentes y se declara parcial",
+    "almacenamiento inaccesible conserva memoria y señala las dos fuentes fallidas",
+    "rescate desde el botón descarga gzip sin escrituras y evita doble ejecución",
+    "el botón conserva el control de acceso mediante PIN",
+    "cuota excedida se distingue de una conexión lenta y conserva la cola",
+    "durante la pausa por cuota no envía créditos nuevos ni reinicia el transporte",
+    "un envío rechazado por cuota mantiene el crédito durable y programa al menos cinco minutos",
+    "la respuesta de servidor libera la pausa sin borrar operaciones"
+  ],
+  "errors": [],
+  "externalRequests": 0
+}
