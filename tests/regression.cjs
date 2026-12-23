@@ -122,16 +122,16 @@ const {fixture}=require('./benchmark.cjs');
     mergeFromSubcollection('products',[{...product,stock:1,updatedAt:'2031-01-01T00:00:00Z'}]);return {queued,current:getProductById('P5').stock,queueCount:pendingOps.length};
    });assert.deepEqual(result,{queued:100,current:66,queueCount:1});
  });
- await test('una suscripción por colección; eventos no confirman ni borran cola',async()=>{
+ await test('suscripciones operativas sin duplicarse; eventos no confirman ni borran cola',async()=>{
    const result=await page.evaluate(async()=>{
     localStorage.setItem(WORK_MODE_KEY,'auto');db={};cloudRouteReady=true;cloudWritesReady=true;resolveDbCollectionName=async()=>{};migrateOldDataToSubcollections=async()=>{};
-    window.fakeSnapshots={};window.fakeSubscriptions={};subcolRef=name=>({onSnapshot:(options,next,error)=>{fakeSnapshots[name]={next,error};fakeSubscriptions[name]=(fakeSubscriptions[name]||0)+1;return ()=>{};}});
+    window.fakeSnapshots={};window.fakeSubscriptions={};subcolRef=name=>({orderBy(){return this;},limit(){return this;},onSnapshot:(options,next,error)=>{fakeSnapshots[name]={next,error};fakeSubscriptions[name]=(fakeSubscriptions[name]||0)+1;return ()=>{};}});
     executePendingOperation=async()=>{throw Object.assign(new Error('offline simulado'),{code:'unavailable'});};
     await Promise.all([bootstrapCloudSync(),bootstrapCloudSync(),bootstrapCloudSync()]);await new Promise(r=>setTimeout(r,40));
     const before=localStorage.getItem(LAST_SYNC_KEY);fakeSnapshots.products.next({docChanges:()=>[{type:'modified',doc:{id:'P8',data:()=>({id:'P8',name:'Actualizado',stock:12,price:2,updatedAt:'2032-01-01'})}}]});
     await new Promise(r=>setTimeout(r,80));
-    return {counts:Object.values(fakeSubscriptions),queue:pendingOps.length,before,after:localStorage.getItem(LAST_SYNC_KEY),stock:getProductById('P8').stock};
-   });assert.equal(result.counts.length,11);assert.equal(result.counts.every(n=>n===1),true);assert.equal(result.queue,1);assert.equal(result.before,result.after);assert.equal(result.stock,12);
+    return {counts:Object.entries(fakeSubscriptions).map(([k,v])=>v===(k==='sales'?2:1)),queue:pendingOps.length,before,after:localStorage.getItem(LAST_SYNC_KEY),stock:getProductById('P8').stock};
+   });assert.equal(result.counts.length,11);assert.equal(result.counts.every(Boolean),true);assert.equal(result.queue,1);assert.equal(result.before,result.after);assert.equal(result.stock,12);
  });
  await test('reintentos respetan espera y confirmación explícita elimina cola',async()=>{
    const result=await page.evaluate(async()=>{

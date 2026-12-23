@@ -28,6 +28,7 @@
 
 <script src="./pos-offline.js"></script>
 <script src="./credit-rescue.js"></script>
+<script src="./cloud-read-policy.js"></script>
 
 <style>
   :root{
@@ -1093,6 +1094,7 @@
 
   <!-- Reports tab -->
   <main id="tab-reports" class="hidden px-4 pt-6">
+    <p class="small-muted mb-3">Los reportes usan los registros disponibles en este equipo. El historial antiguo de la nube se consulta por páginas desde Sincronización.</p>
     <h2 class="font-bold text-lg mb-3">Reportes</h2>
     <div class="card">
       <div class="grid grid-cols-2 gap-3">
@@ -1871,6 +1873,12 @@
       <p class="small-muted mt-2">Estos registros requieren revisión. Sincronizar no elige automáticamente cantidades ni corrige diferencias.</p>
       <div id="sync-conflicts-list" class="small-muted mt-2 max-h-64 overflow-auto"></div>
     </div>
+    <details class="mt-3 rounded-xl border p-3"><summary class="font-semibold text-sm">Consultar historial antiguo de la nube</summary>
+      <p class="small-muted mt-2">Los informes usan los registros guardados en este equipo. Cada pulsación consulta hasta 200 registros; no se descarga todo el historial automáticamente.</p>
+      <select id="cloud-history-collection" class="input-pro mt-2" onchange="renderCloudHistoryStatus()"><option value="sales">Ventas</option><option value="stockMovements">Movimientos de stock</option><option value="auditLogs">Auditoría</option></select>
+      <div class="flex gap-2 mt-2"><button id="btn-cloud-history-page" type="button" onclick="requireStockAccess(()=>loadCloudHistoryPage())" class="px-3 py-2 border rounded">Consultar siguiente página</button><button type="button" onclick="resetCloudHistoryPage()" class="px-3 py-2 border rounded">Volver al inicio</button></div>
+      <p id="cloud-history-status" class="small-muted mt-2" role="status" aria-live="polite">Sin consultas de archivo en esta sesión.</p>
+    </details>
     <p id="sync-storage-note" class="small-muted mt-3">Las ventas pueden continuar mientras se sincroniza. Conserva los datos del navegador y exporta un respaldo antes de cambiar de equipo.</p>
     <details class="mt-3"><summary class="small-muted">Opciones avanzadas</summary><p class="small-muted mt-2">Si faltan cambios de otro equipo, puedes volver a leer los datos de la nube. Se conserva la cola local.</p><button id="btn-sync-refresh" type="button" onclick="requireStockAccess(forceSync)" class="px-3 py-2 border rounded-xl mt-2 text-sm">Actualizar datos desde la nube</button></details>
   </div>
@@ -2641,13 +2649,19 @@ function mergeState(remoteState){
    - Mantiene offline-first con cola pendingOps
    - Incluye migración segura desde doc legacy
    ========== */
+let firestorePersistencePromise=null,firestoreCacheMode='not-started';
 function initFirebase(){
-  if(db) return;
+  if(db) return firestorePersistencePromise;
   try{
     if(!window.firebase) { console.warn('Firebase SDK not loaded'); return; }
     if(!firebase.apps.length) firebase.initializeApp(firebaseConfig);
     db = firebase.firestore();
     try{db.settings({experimentalAutoDetectLongPolling:true,useFetchStreams:false});}catch(error){console.warn('Transporte de nube: configuración existente conservada',error);}
+    if(typeof db.enablePersistence==='function'){
+      const initializedDb=db;
+      firestorePersistencePromise=Promise.resolve().then(()=>initializedDb.enablePersistence({synchronizeTabs:true})).then(()=>{firestoreCacheMode='persistent';}).catch(error=>{firestoreCacheMode='memory';console.warn('Cache de nube en memoria; la base POS se conserva',error);});
+    }else firestoreCacheMode='memory';
+    return firestorePersistencePromise;
   }catch(e){ console.error('initFirebase', e); db = null; }
 }
 
@@ -2661,23 +2675,27 @@ let syncInProgress = false, cloudBootstrapPromise=null, firestoreStartPromise=nu
 let syncIndicatorTimer=0, syncActionInProgress=false, syncRefreshInProgress=false, syncQueuePage=0, syncConflictPage=0, pendingFlushPromise=null, activeSyncOperationId=null;
 const syncCollectionStates={};
 let recentSalesStop=null,salesArchiveTimer=0,recentSalesServerReady=false;
-function startRecentSalesSync(generation,startArchive){
+let salesDayTimer=0,salesDayKey='';
+function startRecentSalesSync(generation){
   if(recentSalesStop) return true;
   const ref=subcolRef(SUBCOLS.sales);if(typeof ref.orderBy!=='function') return false;
+  syncCollectionStates.salesRecent={state:'connecting',error:'',serverConfirmed:false};
   try{
     recentSalesStop=ref.orderBy('date','desc').limit(80).onSnapshot({includeMetadataChanges:true},snapshot=>{
       if(generation!==syncGeneration||!isCloudAllowed()) return;
       const rows=snapshot.docChanges().filter(change=>change.type!=='removed').map(change=>{const row=change.doc.data();return {...row,id:row.id||change.doc.id};});
-      recentSalesServerReady=snapshot.metadata?.fromCache===false;if(recentSalesServerReady) cloudOn=true;
+      recentSalesServerReady=snapshot.metadata?.fromCache===false;
+      syncCollectionStates.salesRecent={state:recentSalesServerReady?'ready':'cache',error:'',serverConfirmed:recentSalesServerReady};
       if(mergeFromSubcollection('sales',rows)) scheduleRenderAll(0);
-      if(snapshot.metadata?.fromCache===false){noteCloudResponse();clearTimeout(salesArchiveTimer);salesArchiveTimer=0;startArchive();}
+      if(recentSalesServerReady){cloudOn=true;noteCloudResponse();}
+      scheduleSyncIndicators();
     },error=>{
-      console.warn('Ventas recientes: continuando con historial completo',error);recentSalesStop=null;recentSalesServerReady=false;
-      clearTimeout(salesArchiveTimer);salesArchiveTimer=0;if(generation===syncGeneration&&isCloudAllowed()) startArchive();
-    });
-    salesArchiveTimer=setTimeout(()=>{salesArchiveTimer=0;if(generation===syncGeneration&&isCloudAllowed()) startArchive();},1000);
-    return true;
-  }catch(error){console.warn('Consulta rápida de ventas no disponible',error);return false;}
+      if(generation!==syncGeneration||!isCloudAllowed()) return;
+      recentSalesStop=null;recentSalesServerReady=false;
+      syncCollectionStates.salesRecent={state:'error',error:String(error.message||error),serverConfirmed:false};
+      rememberSyncError(String(error.message||error));if(retryableCloudError(error)) scheduleCloudReconnect();scheduleSyncIndicators();
+    });return true;
+  }catch(error){syncCollectionStates.salesRecent={state:'error',error:String(error.message||error),serverConfirmed:false};retryableCloudError(error);return false;}
 }
 const CLOUD_ROUTE_KEY='tienda_cloud_route_v1',CLOUD_CONNECT_TIMEOUT=6000,CLOUD_RESPONSE_TIMEOUT=10000;
 let cloudRouteReady=false,cloudWritesReady=false,cloudMigrationVerified=false,cloudPreparationPromise=null;
@@ -2685,12 +2703,25 @@ let cloudConnectionError='',cloudPreparationError='',cloudConnectionSlow=false,c
 function cloudDeadline(task,ms=CLOUD_CONNECT_TIMEOUT){
   let timer;return Promise.race([task,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(new Error('La nube tarda en responder; se reintentará automáticamente'),{code:'deadline-exceeded'})),ms);})]).finally(()=>clearTimeout(timer));
 }
-let cloudQuotaRetryAt=0;
-function noteCloudQuota(error){
-  if(!window.TiendaCreditRescue?.isQuotaError(error)) return false;
-  cloudQuotaRetryAt=Math.max(cloudQuotaRetryAt,Date.now()+300000);return true;
+const CLOUD_QUOTA_KEY='tienda_cloud_quota_v12';
+function rememberedQuotaPause(field='until'){
+  try{const saved=JSON.parse(localStorage.getItem(CLOUD_QUOTA_KEY)||'null');if(saved?.projectId===firebaseConfig.projectId&&saved?.primary===DB.col&&saved?.doc===DB.doc&&Number.isFinite(saved[field])&&saved[field]>Date.now()&&saved[field]<=Date.now()+86400000) return saved[field];}catch(_){}
+  return 0;
 }
-function retryableCloudError(error){noteCloudQuota(error);return !/permission-denied|unauthenticated|invalid-argument|failed-precondition/.test(String(error?.code||''));}
+let cloudQuotaRetryAt=rememberedQuotaPause(),cloudWriteQuotaRetryAt=rememberedQuotaPause('writeUntil');
+function persistCloudQuotaPause(){
+  try{
+    if(cloudQuotaRetryAt>Date.now()||cloudWriteQuotaRetryAt>Date.now()) localStorage.setItem(CLOUD_QUOTA_KEY,JSON.stringify({projectId:firebaseConfig.projectId,primary:DB.col,doc:DB.doc,until:cloudQuotaRetryAt,writeUntil:cloudWriteQuotaRetryAt}));
+    else localStorage.removeItem(CLOUD_QUOTA_KEY);
+  }catch(_){}
+}
+function noteCloudQuota(error,scope='all'){
+  if(!window.TiendaCreditRescue?.isQuotaError(error)) return false;
+  if(scope!=='write'&&cloudQuotaRetryAt<=Date.now()) cloudQuotaRetryAt=Date.now()+300000;
+  if(scope!=='read'&&cloudWriteQuotaRetryAt<=Date.now()) cloudWriteQuotaRetryAt=Date.now()+300000;
+  persistCloudQuotaPause();return true;
+}
+function retryableCloudError(error){noteCloudQuota(error,'read');return !/permission-denied|unauthenticated|invalid-argument|failed-precondition/.test(String(error?.code||''));}
 function scheduleCloudReconnect(delay=null){
   if(cloudRetryTimer||!navigator.onLine||!isCloudAllowed()) return;
   const wait=Math.max(delay??Math.min(30000,2000*2**Math.min(cloudRetryAttempt++,4)),cloudQuotaRetryAt-Date.now());
@@ -2705,7 +2736,7 @@ function watchCloudResponse(){
   },CLOUD_RESPONSE_TIMEOUT);
 }
 function noteCloudResponse(){
-  cloudQuotaRetryAt=0;
+  if(cloudQuotaRetryAt<=Date.now()){cloudQuotaRetryAt=0;persistCloudQuotaPause();}
   cloudConnectionError='';cloudConnectionSlow=false;cloudRetryAttempt=0;clearTimeout(cloudResponseTimer);cloudResponseTimer=0;
   if(!cloudPreparationError&&!Object.values(syncCollectionStates).some(item=>item.state==='error')){clearTimeout(cloudRetryTimer);cloudRetryTimer=0;}
 }
@@ -2723,18 +2754,13 @@ function prepareCloudData(){
   return cloudPreparationPromise;
 }
 function resumeCloudConnection(force=false){
-  if(cloudQuotaRetryAt>Date.now()){scheduleCloudReconnect();return Promise.resolve(false);}
+  if(cloudQuotaRetryAt>Date.now()){scheduleCloudReconnect();processPendingOps();return Promise.resolve(false);}
   if(!navigator.onLine||!isCloudAllowed()) return;
   if(!force&&Date.now()-cloudResumeAt<1500) return;
   cloudResumeAt=Date.now();
   const recover=error=>{cloudConnectionError=String(error.message||error);scheduleCloudReconnect();scheduleSyncIndicators();};
-  if(cloudConnectionSlow&&db?.disableNetwork&&db?.enableNetwork&&!cloudNetworkRestartPromise&&Date.now()-cloudNetworkRestartAt>=30000){
-    cloudNetworkRestartAt=Date.now();
-    // Reiniciar sólo el transporte conserva la cola de Firestore y los mismos IDs.
-    cloudNetworkRestartPromise=Promise.resolve().then(()=>db.disableNetwork()).then(()=>{
-      if(navigator.onLine&&isCloudAllowed()) return db.enableNetwork();
-    }).catch(recover).finally(()=>{cloudNetworkRestartPromise=null;});
-  }else if(!cloudNetworkRestartPromise){
+  // El SDK conserva sus listeners y su propio backoff. El foco no reinicia el transporte.
+  if(force==='online'){
     try{Promise.resolve(db?.enableNetwork?.()).catch(recover);}catch(error){recover(error);}
   }
   return bootstrapCloudSync(false);
@@ -2744,6 +2770,7 @@ function scheduleSyncIndicators(){
   syncIndicatorTimer=setTimeout(()=>{syncIndicatorTimer=0;updateOnline(cloudOn);},50);
 }
 function stopCloudListeners(){
+  clearTimeout(salesDayTimer);salesDayTimer=0;salesDayKey='';
   syncGeneration++;try{recentSalesStop?.();}catch(_){}recentSalesStop=null;recentSalesServerReady=false;clearTimeout(salesArchiveTimer);salesArchiveTimer=0;cloudWritesReady=false;cloudConnectionError='';cloudPreparationError='';cloudConnectionSlow=false;cloudRetryAttempt=0;
   clearTimeout(cloudRetryTimer);cloudRetryTimer=0;clearTimeout(cloudResponseTimer);cloudResponseTimer=0;
   Object.keys(syncCollectionStates).forEach(key=>delete syncCollectionStates[key]);
@@ -2814,15 +2841,17 @@ function probeCloudCollection(col){
     }));
   });
 }
+function rememberedCloudRoute(){
+  try{
+    const saved=JSON.parse(localStorage.getItem(CLOUD_ROUTE_KEY)||'null');
+    if(saved&&saved.projectId===firebaseConfig.projectId&&saved.doc===DB.doc&&saved.legacyDoc===DB.legacyDoc&&saved.primary===DB.col&&saved.fallback===DB.colFallback&&[DB.col,DB.colFallback].includes(saved.col)) return saved;
+  }catch(_){}return null;
+}
 async function resolveDbCollectionNameOnce(){
   if(!db) throw new Error('El servicio de nube todavía no está disponible');
   const candidates=Array.from(new Set([DB.col,DB.colFallback].filter(Boolean)));
-  try{
-    const saved=JSON.parse(localStorage.getItem(CLOUD_ROUTE_KEY)||'null');
-    if(saved&&saved.projectId===firebaseConfig.projectId&&saved.doc===DB.doc&&saved.legacyDoc===DB.legacyDoc&&saved.primary===DB.col&&saved.fallback===DB.colFallback&&candidates.includes(saved.col)){
-      activeDbCol=saved.col;cloudRouteReady=true;cloudMigrationVerified=saved.migrationVerified===true;return saved.col;
-    }
-  }catch(_){}
+  const saved=rememberedCloudRoute();
+  if(saved){activeDbCol=saved.col;cloudRouteReady=true;cloudMigrationVerified=saved.migrationVerified===true;return saved.col;}
   const probes=candidates.map(col=>probeCloudCollection(col));
   for(const probe of probes){
     const result=await probe;
@@ -2922,8 +2951,12 @@ async function upsertPurchaseBundle(bundle){
 }
 
 async function fetchSubcollectionDocs(name){
-  const snap = await subcolRef(name).get();
-  return snap.docs.map(d => d.data());
+  try{
+    const snap=await TiendaCloudReads.automatic(subcolRef(name),name).get({source:'server'});
+    return snap.docs.map(doc=>{const row=doc.data();return {...row,id:row.id||doc.id};});
+  }catch(error){
+    rememberSyncError(String(error.message||error));if(noteCloudQuota(error,'read')) scheduleCloudReconnect();throw error;
+  }
 }
 
 async function migrateOldDataToSubcollections(){
@@ -3044,7 +3077,7 @@ async function startFirestoreSync(){
   firestoreStartPromise=(async()=>{
     prepareCloudData();
     if(generation!==syncGeneration||!isCloudAllowed()) return false;
-    const attachCollection=(key,name)=>{
+    const attachCollection=(key,name,selectedQuery=null)=>{
       if(unsubscribers[key]) return;
       syncCollectionStates[key]={state:'connecting',error:'',serverConfirmed:false};
       let pending=new Map(),timer=0,stopped=false,fromCache=true;
@@ -3053,7 +3086,7 @@ async function startFirestoreSync(){
         const batch=[...pending.values()].slice(0,200);batch.forEach(row=>pending.delete(String(row.id)));
         const changed=mergeFromSubcollection(name,batch);
         if(changed){
-          if(['products','sales','customers'].includes(key)) scheduleRenderAll();
+          if(['products','sales','customers'].includes(name)) scheduleRenderAll();
           if(key==='staff'){if(isModalVisible('modal-personnel')) renderPersonnelList();enforceCurrentStaffAccess();}
           if(key==='shifts') updateShiftUI();
           if(['staff','shifts'].includes(key)&&isModalVisible('modal-shift')) renderShiftModal();
@@ -3064,7 +3097,7 @@ async function startFirestoreSync(){
         syncCollectionStates[key]={state:pending.size?'loading':fromCache?'cache':'ready',error:'',serverConfirmed:!fromCache};
         if(pending.size) timer=setTimeout(flush,0);
       };
-      const stop=subcolRef(name).onSnapshot({includeMetadataChanges:true},snapshot=>{
+      const stop=(selectedQuery||TiendaCloudReads.automatic(subcolRef(name),name)).onSnapshot({includeMetadataChanges:true},snapshot=>{
         if(stopped||generation!==syncGeneration||!isCloudAllowed()) return;
         // La primera instantánea ya contiene la colección: no se hace un get() completo previo.
         fromCache=snapshot.metadata?.fromCache===true;
@@ -3078,6 +3111,7 @@ async function startFirestoreSync(){
         if(pending.size&&!timer) timer=setTimeout(flush,0);
         cloudOn=true;if(!fromCache) noteCloudResponse();else watchCloudResponse();scheduleSyncIndicators();processPendingOps();
       },error=>{
+        if(stopped||generation!==syncGeneration||!isCloudAllowed()) return;
         console.warn(name+' onSnapshot: datos locales conservados',error);
         syncCollectionStates[key]={state:'error',error:String(error.message||error),serverConfirmed:false};
         rememberSyncError(String(error.message||error));
@@ -3086,9 +3120,13 @@ async function startFirestoreSync(){
       });
       unsubscribers[key]=()=>{stopped=true;clearTimeout(timer);pending.clear();stop();};
     };
-    const archive=()=>{if(generation===syncGeneration&&isCloudAllowed()) attachCollection('sales',SUBCOLS.sales);};
-    const fastSales=startRecentSalesSync(generation,archive);
-    Object.entries(SUBCOLS).forEach(([key,name])=>{if(key!=='sales'||!fastSales) attachCollection(key,name);});
+    startRecentSalesSync(generation);
+    Object.entries(SUBCOLS).forEach(([key,name])=>attachCollection(key,name));
+    const day=todayYMD();
+    if(salesDayKey&&salesDayKey!==day){for(const key of ['salesToday','salesTodayTimestamp']){unsubscribers[key]?.();delete unsubscribers[key];delete syncCollectionStates[key];}}
+    salesDayKey=day;
+    TiendaCloudReads.dayRanges(subcolRef(SUBCOLS.sales),window.firebase?.firestore?.Timestamp).forEach(({key,query})=>attachCollection(key,'sales',query));
+    if(!salesDayTimer){const next=new Date();next.setHours(24,0,0,50);salesDayTimer=setTimeout(()=>{salesDayTimer=0;if(generation===syncGeneration&&isCloudAllowed()) startFirestoreSync().catch(error=>{cloudConnectionError=String(error.message||error);scheduleSyncIndicators();});},Math.max(100,next.getTime()-Date.now()));}
     watchCloudResponse();return true;
   })();
   try{return await firestoreStartPromise;}finally{firestoreStartPromise=null;}
@@ -3096,13 +3134,14 @@ async function startFirestoreSync(){
 
 async function bootstrapCloudSync(showFeedback=false,startQueue=true){
   if(!isCloudAllowed()||!navigator.onLine){updateOnline(false);if(showFeedback) showToast('Trabajando en modo local');return false;}
+  if(cloudQuotaRetryAt>Date.now()){scheduleCloudReconnect();processPendingOps();updateOnline(false);return false;}
   if(cloudBootstrapPromise) return cloudBootstrapPromise;
   const generation=syncGeneration;
   cloudBootstrapPromise=(async()=>{
     try{
       if(!await cloudDeadline(ensureFirebaseLoaded())) throw new Error('No se pudo cargar el servicio de sincronización. Los cambios siguen guardados en este equipo.');
       if(generation!==syncGeneration||!isCloudAllowed()) return false;
-      initFirebase();if(!db) throw new Error('No se pudo iniciar el servicio de nube');
+      await initFirebase();if(!db) throw new Error('No se pudo iniciar el servicio de nube');
       await cloudDeadline(resolveDbCollectionName());if(generation!==syncGeneration||!isCloudAllowed()) return false;
       cloudRouteReady=true;cloudConnectionError='';
       const started=await startFirestoreSync();
@@ -3126,7 +3165,7 @@ function bindConnectivityEvents(){
     markUnverified();updateOnline(false);
     if(isCloudAllowed()){
       showToast('Internet detectado, sincronizando...');
-      await resumeCloudConnection(true);
+      await resumeCloudConnection('online');
     }else updateOnline(false);
     await ensureLucideLoaded();
     safeCreateIcons();
@@ -3272,21 +3311,32 @@ async function acknowledgeSyncWave(ops){
     positions.sort((a,b)=>a.index-b.index).forEach(({op,index})=>{if(!pendingOps.some(row=>row.id===op.id)) pendingOps.splice(Math.min(index,pendingOps.length),0,op);op.status='error';op.lastError=String(error.message||error);op.nextAttemptAt=new Date(Date.now()+5000).toISOString();});reportLocalSaveError(error);throw error;
   }
   syncReceipts=log;syncConfirmedInRun+=valid.length;
+  if(cloudWriteQuotaRetryAt<=Date.now()){cloudWriteQuotaRetryAt=0;persistCloudQuotaPause();}
   if(savedRevision===stateRevision&&lastDurableStateRef===STATE&&pendingOps.every(isQueueRecordDurable)) clearLocalSaveIssue();valid.forEach(op=>syncWriteFlights.delete(op));
   try{localStorage.setItem(LAST_SYNC_KEY,log[0].confirmedAt);localStorage.removeItem(LAST_SYNC_ERROR_KEY);}catch(error){console.warn('Indicador de sincronización no guardado',error);}
   if(valid.some(op=>!op.silent)) showToast(valid.length===1?'Operación confirmada en la nube':valid.length+' operaciones confirmadas en la nube');
 }
+async function prepareKnownWritesWithoutReads(){
+  if(db&&cloudRouteReady&&cloudWritesReady) return true;
+  if(!pendingOps.length||!isCloudAllowed()||!navigator.onLine||cloudWriteQuotaRetryAt>Date.now()) return false;
+  const saved=rememberedCloudRoute();if(!saved?.migrationVerified) return false;
+  try{
+    if(!await ensureFirebaseLoaded()) return false;
+    await initFirebase();if(!db) return false;
+    activeDbCol=saved.col;cloudRouteReady=true;cloudMigrationVerified=true;cloudWritesReady=true;return true;
+  }catch(error){cloudPreparationError=String(error.message||error);rememberSyncError(cloudPreparationError);return false;}
+}
 function processPendingOps(){
   if(pendingFlushPromise) return pendingFlushPromise;
-  pendingFlushPromise=flushPendingOperations().finally(()=>{pendingFlushPromise=null;});return pendingFlushPromise;
+  pendingFlushPromise=(async()=>{if(cloudQuotaRetryAt>Date.now()&&cloudWriteQuotaRetryAt<=Date.now()) await prepareKnownWritesWithoutReads();return flushPendingOperations();})().finally(()=>{pendingFlushPromise=null;});return pendingFlushPromise;
 }
 async function flushPendingOperations(){
-  if(!db||!cloudRouteReady||!cloudWritesReady||!navigator.onLine||!isCloudAllowed()||!pendingOps.length||syncInProgress||criticalWriteDepth||cloudQuotaRetryAt>Date.now()) return;
+  if(!db||!cloudRouteReady||!cloudWritesReady||!navigator.onLine||!isCloudAllowed()||!pendingOps.length||syncInProgress||criticalWriteDepth||cloudWriteQuotaRetryAt>Date.now()) return;
   syncInProgress=true;syncConfirmedInRun=0;scheduleSyncIndicators();
   try{
     await ensurePendingQueueDurable();
     const blocked=new Set();
-    while(pendingOps.length&&!criticalWriteDepth&&navigator.onLine&&isCloudAllowed()&&cloudQuotaRetryAt<=Date.now()){
+    while(pendingOps.length&&!criticalWriteDepth&&navigator.onLine&&isCloudAllowed()&&cloudWriteQuotaRetryAt<=Date.now()){
       const wave=chooseSyncWave(blocked);if(!wave.length) break;
       wave.forEach(op=>{op.status='processing';op.lastAttemptAt=new Date().toISOString();});activeSyncOperationId=wave[0].id;scheduleSyncIndicators();
       launchSyncWrites(wave);
@@ -3298,9 +3348,9 @@ async function flushPendingOperations(){
         const flight=syncWriteFlights.get(op);
         if(op.cloudConfirmedAt){confirmed.push(op);continue;}
         if(flight?.state==='rejected'){
-          const error=flight.error;noteCloudQuota(error);syncWriteFlights.delete(op);syncEntityKeys(op).forEach(key=>blocked.add(key));
+          const error=flight.error;noteCloudQuota(error,'write');syncWriteFlights.delete(op);syncEntityKeys(op).forEach(key=>blocked.add(key));
           op.retries=(op.retries||0)+1;op.status='error';op.lastError=String(error.message||error);op.lastErrorCode=String(error.code||'');
-          op.nextAttemptAt=new Date(Math.max(cloudQuotaRetryAt,Date.now()+Math.min(300000,Math.max(5000,2**Math.min(op.retries,8)*1000)))).toISOString();rememberSyncError(op.lastError);savePending();
+          op.nextAttemptAt=new Date(Math.max(cloudWriteQuotaRetryAt,Date.now()+Math.min(300000,Math.max(5000,2**Math.min(op.retries,8)*1000)))).toISOString();rememberSyncError(op.lastError);savePending();
           if(/network|unavailable|offline|deadline-exceeded|resource-exhausted/i.test(op.lastErrorCode+' '+op.lastError)) networkError=true;
         }
       }
@@ -3335,7 +3385,7 @@ async function setWorkMode(mode){
 }
 
 function renderSyncCenter(){
-  renderLocalSaleReceipt();
+  renderLocalSaleReceipt();renderCloudHistoryStatus();
   const summary=getSyncSummary(),mode=getWorkMode();
   const setText=(id,text)=>{const el=document.getElementById(id);if(el&&el.textContent!==String(text)) el.textContent=String(text);};
   const badge=$('#pending-count');if(badge){badge.textContent=String(summary.total);badge.classList.toggle('hidden',summary.total===0);}
@@ -3370,13 +3420,13 @@ function formatSyncTime(value){
 function getSyncSummary(){
   const total=pendingOps.length,sending=pendingOps.filter(op=>op.status==='processing'&&isSyncOperationActive(op)).length,errors=pendingOps.filter(op=>op.status==='error').length;
   const waiting=total-sending-errors,states=Object.values(syncCollectionStates);
-  const ready=cloudOn&&cloudWritesReady&&Object.keys(SUBCOLS).every(key=>syncCollectionStates[key]?.state==='ready');
+  const ready=cloudOn&&cloudWritesReady&&Object.keys(SUBCOLS).every(key=>syncCollectionStates[key]?.state==='ready')&&states.every(item=>item.state==='ready');
   const serverConnected=recentSalesServerReady||states.some(item=>item.serverConfirmed),completed=states.filter(item=>item.state==='ready').length;
   let label,detail,tone='pending';
   if(localSaveIssue){label='Guardado local pendiente';tone='error';detail=localSaveIssue.detail;}
   else if(!isCloudAllowed()){label='Solo en este equipo';detail=total?`${total} operación(es) guardada(s) aquí. Activa Automático para enviarlas.`:'Los registros se guardan en este equipo. El envío a la nube está pausado.';}
   else if(!navigator.onLine){label='Sin Internet';detail=total?`${total} operación(es) guardada(s) aquí. Se reintentará al recuperar la conexión.`:'Puedes seguir trabajando con los datos locales.';}
-  else if(cloudQuotaRetryAt>Date.now()||[cloudConnectionError,cloudPreparationError,...states.map(item=>item.error),...pendingOps.map(op=>(op.lastErrorCode||'')+' '+(op.lastError||''))].some(error=>window.TiendaCreditRescue?.isQuotaError(error))){label='Cuota de nube agotada';tone='error';detail='La nube rechazó solicitudes por cuota excedida. Los saldos mostrados pueden estar desactualizados. Conserva este equipo y usa Rescatar créditos del equipo. Revisa la cuota en Firebase; los reintentos automáticos se espacian al menos cinco minutos.';}
+  else if(cloudQuotaRetryAt>Date.now()||cloudWriteQuotaRetryAt>Date.now()||[cloudConnectionError,cloudPreparationError,...states.map(item=>item.error),...pendingOps.map(op=>(op.lastErrorCode||'')+' '+(op.lastError||''))].some(error=>window.TiendaCreditRescue?.isQuotaError(error))){label='Cuota de nube agotada';tone='error';detail=cloudWriteQuotaRetryAt>Date.now()?'La nube rechazó escrituras por cuota. Los envíos siguen guardados y se reintentan después de la pausa. Conserva el respaldo del equipo.':'La nube rechazó lecturas por cuota; los saldos recibidos pueden estar desactualizados. Los envíos continúan si Firebase acepta escrituras. Las consultas se reintentan después de al menos cinco minutos.';}
   else if(syncRefreshInProgress){label='Actualizando desde la nube';detail='Revisando cambios de otros equipos. Las operaciones locales siguen guardadas.';}
   else if(errors){label='Hay operaciones por revisar';tone='error';detail=`${errors} operación(es) con error. Permanecen guardadas en la cola; revisa el detalle antes de reintentar.`;}
   else if(states.some(item=>item.state==='error')){label='Actualización incompleta';tone='error';detail='No se pudieron actualizar todos los datos de la nube. Puedes seguir trabajando con los datos locales.';}
@@ -3386,12 +3436,12 @@ function getSyncSummary(){
   else if(sending||syncInProgress){label='Enviando operaciones';detail=`${sending} en envío · ${waiting} en espera · ${syncConfirmedInRun} confirmadas en este envío. Se retiran sólo al recibir confirmación.`;}
   else if(total){label='Cambios pendientes de envío';detail=`${total} operación(es) guardada(s) en este equipo y todavía pendientes de confirmación.`;}
   else if(cloudRouteReady&&!cloudWritesReady){label=serverConnected?'Conectado · Preparando datos':'Preparando datos de la nube';detail='Comprobando los datos anteriores antes de enviar nuevas operaciones.';}
-  else if(serverConnected&&!ready){label='Conectado · Actualizando datos';detail=`La nube ya respondió. Información actualizada: ${completed} de ${Object.keys(SUBCOLS).length}. Puedes seguir trabajando.`;}
+  else if(serverConnected&&!ready){label='Conectado · Actualizando datos';detail=`La nube ya respondió. Información actualizada: ${completed} de ${Object.keys(syncCollectionStates).length}. Puedes seguir trabajando.`;}
   else if(states.some(item=>item.state==='loading')){label='Cargando datos guardados';detail='Preparando los datos disponibles mientras se comprueba la nube.';}
   else if(cloudConnectionSlow){label='Reconectando a la nube';detail='La nube tarda en responder. Se reintentará automáticamente; puedes seguir trabajando.';}
   else if(!ready){label='Esperando respuesta de la nube';detail=states.some(item=>item.state==='cache')?'Se muestran datos guardados. Falta verificar la conexión con la nube.':'Comprobando la conexión. Puedes seguir trabajando con tus datos locales.';}
   else if((STATE.syncConflicts||[]).some(item=>item.status!=='RESOLVED')){label='Revisión pendiente';detail='Los envíos están confirmados, pero hay conflictos de stock o turno por revisar. No se corrigen automáticamente.';}
-  else{label='Al día';tone='ready';detail='No hay operaciones pendientes y los datos de la nube se han actualizado.';}
+  else{label='Al día';tone='ready';detail='No hay operaciones pendientes; las consultas operativas están actualizadas. El historial antiguo se conserva en este equipo y se consulta por páginas en la nube.';}
   return {total,sending,waiting,errors,label,detail,tone,ready};
 }
 function createSyncText(tag,text,className=''){
@@ -3477,7 +3527,7 @@ async function downloadCreditRescue(){
     await allowInterfacePaint();
     const report=await TiendaCreditRescue.collect({state:STATE,ops:pendingOps,storage:localStorage,
       openDatabase:()=>cloudDeadline(POSStorage.open(),10000),
-      diagnostics:{deviceId:localStorage.getItem(DEVICE_ID_KEY),workMode:getWorkMode(),stateRevision,savedRevision,cloudConnectionError,cloudPreparationError,syncCollectionStates,cloudQuotaRetryAt}});
+      diagnostics:{deviceId:localStorage.getItem(DEVICE_ID_KEY),workMode:getWorkMode(),stateRevision,savedRevision,cloudConnectionError,cloudPreparationError,syncCollectionStates,cloudQuotaRetryAt,cloudWriteQuotaRetryAt,firestoreCacheMode}});
     const encoded=await TiendaCreditRescue.encode(report),url=URL.createObjectURL(encoded.blob),link=document.createElement('a');
     link.href=url;link.download='TiendaSmart_rescate_creditos_'+todayYMD()+'_'+Date.now()+encoded.extension;link.click();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -6325,7 +6375,6 @@ function openCustomerDebtDetail(customerId){
 
   const totalCredito = creditSales.reduce((acc,s)=> acc + Number(s.total||0), 0);
   const saldoActual = Number(customer.balance||0);
-  const abonosEstimados = Math.max(0, Number((totalCredito - saldoActual).toFixed(2)));
 
   const productRowsData = [];
   creditSales.forEach(s => {
@@ -6383,7 +6432,7 @@ function openCustomerDebtDetail(customerId){
   }
   receiptLines.push('----------------------------------------');
   receiptLines.push(`Total credito : S/ ${money(totalCredito)}`);
-  receiptLines.push(`Abonos        : S/ ${money(abonosEstimados)} (referencial)`);
+  receiptLines.push('Abonos        : no verificados; el historial disponible no acredita los pagos.');
   receiptLines.push(`Saldo actual  : S/ ${money(saldoActual)}`);
   const receiptText = receiptLines.join('\n');
 
@@ -6408,22 +6457,29 @@ function openCustomerDebtDetail(customerId){
 
     <div class="grid grid-cols-3 gap-2 mb-3">
       <div class="card" style="padding:8px"><div class="small-muted">Total credito</div><div style="font-weight:800">S/ ${money(totalCredito)}</div></div>
-      <div class="card" style="padding:8px"><div class="small-muted">Abonos estimados</div><div style="font-weight:800">S/ ${money(abonosEstimados)}</div></div>
+      <div class="card" style="padding:8px"><div class="small-muted">Abonos</div><div style="font-weight:800">No verificados</div></div>
       <div class="card" style="padding:8px"><div class="small-muted">Saldo actual</div><div style="font-weight:800">S/ ${money(saldoActual)}</div></div>
     </div>
 
     <div class="small-muted mb-2">Detalle por producto y fecha (${productRowsData.length} items)</div>
+    <button id="load-customer-cloud-history" type="button" class="px-3 py-2 border rounded mb-2">Consultar hasta 200 movimientos de este cliente en la nube</button>
     <div style="max-height:42vh;overflow:auto;border:1px solid #e5e7eb;border-radius:10px">
       <table>
         <thead><tr><th>Fecha</th><th>Venta</th><th>Producto</th><th style="text-align:right">Cant</th><th style="text-align:right">Unit</th><th style="text-align:right">Subtotal</th></tr></thead>
         <tbody>${productRowsHtml || '<tr><td colspan="6" class="small-muted">No hay ventas a credito para este cliente</td></tr>'}</tbody>
       </table>
     </div>
-    <div class="small-muted mt-2">Nota: abonos estimados = total credito - saldo actual.</div>
+    <div class="small-muted mt-2">Los consumos mostrados son los disponibles en este equipo. No permiten deducir los abonos ni reconstruir por sí solos la deuda pendiente.</div>
   `;
   modal.appendChild(sheet);
   document.body.appendChild(modal);
 
+  sheet.querySelector('#load-customer-cloud-history')?.addEventListener('click',async event=>{
+    const button=event.currentTarget;button.disabled=true;button.textContent='Consultando movimientos…';
+    const result=await loadCloudHistoryPage('sales',String(customer.id));
+    if(result&&modal.isConnected){modal.remove();openCustomerDebtDetail(customer.id);}
+    else if(button.isConnected){button.disabled=false;button.textContent='Reintentar consulta de movimientos';}
+  });
   sheet.querySelector('#copy-customer-receipt')?.addEventListener('click', async ()=>{
     try{
       if(navigator.clipboard && navigator.clipboard.writeText){
@@ -9107,7 +9163,7 @@ async function loadPersonnelForLoginFromCloud(showFeedback=false){
   personnelLoadPromise=(async()=>{
     try{
       if(!await ensureFirebaseLoaded()) return false;
-      initFirebase();if(!db) return false;await cloudDeadline(resolveDbCollectionName());
+      await initFirebase();if(!db) return false;await cloudDeadline(resolveDbCollectionName());
       if(!isCloudAllowed()) return false;
       const [staff,shifts]=await cloudDeadline(Promise.all([fetchSubcollectionDocs(SUBCOLS.staff),fetchSubcollectionDocs(SUBCOLS.shifts)]));
       if(!isCloudAllowed()) return false;
@@ -9282,6 +9338,7 @@ $('#btn-sync')?.addEventListener('click',openSyncCenter);
 async function forceSync(){
   if(!isCloudAllowed()||!navigator.onLine) return alert('Activa Automático y conecta Internet para actualizar desde la nube.');
   if(syncRefreshInProgress) return;
+  if(cloudQuotaRetryAt>Date.now()) return showToast('La actualización está pausada por cuota de nube.');
   syncRefreshInProgress=true;renderSyncCenter();
   try{
   if(!cloudRouteReady||!cloudWritesReady){
@@ -9305,6 +9362,9 @@ async function forceSync(){
       fetchSubcollectionDocs(SUBCOLS.syncConflicts).catch(()=>[]),
     ]);
     mergeState({ products, customers, sales, stockClosures, staff, shifts, purchases, suppliers, auditLogs, stockMovements, syncConflicts });
+    for(const {query} of TiendaCloudReads.dayRanges(subcolRef(SUBCOLS.sales),window.firebase?.firestore?.Timestamp)){
+      const today=await query.get({source:'server'});mergeFromSubcollection('sales',today.docs.map(doc=>({...doc.data(),id:doc.data().id||doc.id})));
+    }
     renderAll();
     processPendingOps();
     showToast('Sincronía forzada OK');
@@ -9319,7 +9379,7 @@ let pwaRegistrationPromise=null,appStarted=false;
 function registerPWA(){
   if(pwaRegistrationPromise) return pwaRegistrationPromise;
   if(!('serviceWorker' in navigator)||!/^https?:$/.test(location.protocol)) return Promise.resolve(false);
-  pwaRegistrationPromise=navigator.serviceWorker.register('./service-worker.js?v=20261223-credit-rescue-v11',{scope:'./',updateViaCache:'none'})
+  pwaRegistrationPromise=navigator.serviceWorker.register('./service-worker.js?v=20261224-low-reads-v12',{scope:'./',updateViaCache:'none'})
     .then(()=>true).catch(error=>{console.warn('Service worker',error);pwaRegistrationPromise=null;return false;});
   return pwaRegistrationPromise;
 }

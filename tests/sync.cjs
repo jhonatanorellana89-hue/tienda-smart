@@ -14,7 +14,7 @@ const artifacts=path.resolve(__dirname,'../work/test-results');fs.mkdirSync(arti
  const mockCloud=async()=>{
   await page.evaluate(async()=>{
    localStorage.setItem(WORK_MODE_KEY,'auto');db={};cloudRouteReady=true;cloudWritesReady=true;ensureFirebaseLoaded=async()=>true;initFirebase=()=>{};resolveDbCollectionName=async()=>{};migrateOldDataToSubcollections=async()=>{};
-   window.mockSnapshots={};subcolRef=name=>({onSnapshot:(options,next,error)=>{if(options.includeMetadataChanges!==true) throw new Error('Faltan cambios de metadatos');mockSnapshots[name]={next,error};return ()=>{};}});
+   window.mockSnapshots={};subcolRef=name=>({orderBy(){return this;},limit(){return this;},onSnapshot:(options,next,error)=>{if(options.includeMetadataChanges!==true) throw new Error('Faltan cambios de metadatos');const callbacks=mockSnapshots[name]?.callbacks||[];callbacks.push({next,error});mockSnapshots[name]={callbacks,next:snapshot=>callbacks.forEach(cb=>cb.next(snapshot)),error};return ()=>{};}});
    await startFirestoreSync();
    Object.values(mockSnapshots).forEach(s=>s.next({metadata:{fromCache:false},docChanges:()=>[]}));
    await processPendingOps();
