@@ -27,6 +27,7 @@
 
 
 <script src="./pos-offline.js"></script>
+<script src="./credit-rescue.js"></script>
 
 <style>
   :root{
@@ -1856,6 +1857,7 @@
       <button id="btn-local-save-retry" type="button" onclick="retryLocalSave()" class="btn-primary hidden">Reintentar guardado</button>
       <button id="btn-sync-now" type="button" onclick="syncNow()" class="btn-primary">Enviar pendientes</button>
       <button type="button" onclick="downloadDataBackup()" class="px-3 py-2 rounded-xl border bg-white font-semibold">Exportar respaldo JSON</button>
+      <button id="btn-credit-rescue" type="button" onclick="requireStockAccess(downloadCreditRescue)" class="px-3 py-2 rounded-xl border bg-white font-semibold">Rescatar créditos del equipo</button>
     </div>
     <div class="mt-3">
       <label id="sync-queue-heading" class="small-muted" for="sync-queue-filter">Operaciones guardadas en este equipo</label>
@@ -2683,10 +2685,15 @@ let cloudConnectionError='',cloudPreparationError='',cloudConnectionSlow=false,c
 function cloudDeadline(task,ms=CLOUD_CONNECT_TIMEOUT){
   let timer;return Promise.race([task,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(new Error('La nube tarda en responder; se reintentará automáticamente'),{code:'deadline-exceeded'})),ms);})]).finally(()=>clearTimeout(timer));
 }
-function retryableCloudError(error){return !/permission-denied|unauthenticated|invalid-argument|failed-precondition/.test(String(error?.code||''));}
+let cloudQuotaRetryAt=0;
+function noteCloudQuota(error){
+  if(!window.TiendaCreditRescue?.isQuotaError(error)) return false;
+  cloudQuotaRetryAt=Math.max(cloudQuotaRetryAt,Date.now()+300000);return true;
+}
+function retryableCloudError(error){noteCloudQuota(error);return !/permission-denied|unauthenticated|invalid-argument|failed-precondition/.test(String(error?.code||''));}
 function scheduleCloudReconnect(delay=null){
   if(cloudRetryTimer||!navigator.onLine||!isCloudAllowed()) return;
-  const wait=delay??Math.min(30000,2000*2**Math.min(cloudRetryAttempt++,4));
+  const wait=Math.max(delay??Math.min(30000,2000*2**Math.min(cloudRetryAttempt++,4)),cloudQuotaRetryAt-Date.now());
   cloudRetryTimer=setTimeout(()=>{cloudRetryTimer=0;resumeCloudConnection(true);},wait);
 }
 function watchCloudResponse(){
@@ -2698,6 +2705,7 @@ function watchCloudResponse(){
   },CLOUD_RESPONSE_TIMEOUT);
 }
 function noteCloudResponse(){
+  cloudQuotaRetryAt=0;
   cloudConnectionError='';cloudConnectionSlow=false;cloudRetryAttempt=0;clearTimeout(cloudResponseTimer);cloudResponseTimer=0;
   if(!cloudPreparationError&&!Object.values(syncCollectionStates).some(item=>item.state==='error')){clearTimeout(cloudRetryTimer);cloudRetryTimer=0;}
 }
@@ -2715,6 +2723,7 @@ function prepareCloudData(){
   return cloudPreparationPromise;
 }
 function resumeCloudConnection(force=false){
+  if(cloudQuotaRetryAt>Date.now()){scheduleCloudReconnect();return Promise.resolve(false);}
   if(!navigator.onLine||!isCloudAllowed()) return;
   if(!force&&Date.now()-cloudResumeAt<1500) return;
   cloudResumeAt=Date.now();
@@ -3272,12 +3281,12 @@ function processPendingOps(){
   pendingFlushPromise=flushPendingOperations().finally(()=>{pendingFlushPromise=null;});return pendingFlushPromise;
 }
 async function flushPendingOperations(){
-  if(!db||!cloudRouteReady||!cloudWritesReady||!navigator.onLine||!isCloudAllowed()||!pendingOps.length||syncInProgress||criticalWriteDepth) return;
+  if(!db||!cloudRouteReady||!cloudWritesReady||!navigator.onLine||!isCloudAllowed()||!pendingOps.length||syncInProgress||criticalWriteDepth||cloudQuotaRetryAt>Date.now()) return;
   syncInProgress=true;syncConfirmedInRun=0;scheduleSyncIndicators();
   try{
     await ensurePendingQueueDurable();
     const blocked=new Set();
-    while(pendingOps.length&&!criticalWriteDepth&&navigator.onLine&&isCloudAllowed()){
+    while(pendingOps.length&&!criticalWriteDepth&&navigator.onLine&&isCloudAllowed()&&cloudQuotaRetryAt<=Date.now()){
       const wave=chooseSyncWave(blocked);if(!wave.length) break;
       wave.forEach(op=>{op.status='processing';op.lastAttemptAt=new Date().toISOString();});activeSyncOperationId=wave[0].id;scheduleSyncIndicators();
       launchSyncWrites(wave);
@@ -3289,9 +3298,9 @@ async function flushPendingOperations(){
         const flight=syncWriteFlights.get(op);
         if(op.cloudConfirmedAt){confirmed.push(op);continue;}
         if(flight?.state==='rejected'){
-          const error=flight.error;syncWriteFlights.delete(op);syncEntityKeys(op).forEach(key=>blocked.add(key));
+          const error=flight.error;noteCloudQuota(error);syncWriteFlights.delete(op);syncEntityKeys(op).forEach(key=>blocked.add(key));
           op.retries=(op.retries||0)+1;op.status='error';op.lastError=String(error.message||error);op.lastErrorCode=String(error.code||'');
-          op.nextAttemptAt=new Date(Date.now()+Math.min(300000,Math.max(5000,2**Math.min(op.retries,8)*1000))).toISOString();rememberSyncError(op.lastError);savePending();
+          op.nextAttemptAt=new Date(Math.max(cloudQuotaRetryAt,Date.now()+Math.min(300000,Math.max(5000,2**Math.min(op.retries,8)*1000)))).toISOString();rememberSyncError(op.lastError);savePending();
           if(/network|unavailable|offline|deadline-exceeded|resource-exhausted/i.test(op.lastErrorCode+' '+op.lastError)) networkError=true;
         }
       }
@@ -3367,6 +3376,7 @@ function getSyncSummary(){
   if(localSaveIssue){label='Guardado local pendiente';tone='error';detail=localSaveIssue.detail;}
   else if(!isCloudAllowed()){label='Solo en este equipo';detail=total?`${total} operación(es) guardada(s) aquí. Activa Automático para enviarlas.`:'Los registros se guardan en este equipo. El envío a la nube está pausado.';}
   else if(!navigator.onLine){label='Sin Internet';detail=total?`${total} operación(es) guardada(s) aquí. Se reintentará al recuperar la conexión.`:'Puedes seguir trabajando con los datos locales.';}
+  else if(cloudQuotaRetryAt>Date.now()||[cloudConnectionError,cloudPreparationError,...states.map(item=>item.error),...pendingOps.map(op=>(op.lastErrorCode||'')+' '+(op.lastError||''))].some(error=>window.TiendaCreditRescue?.isQuotaError(error))){label='Cuota de nube agotada';tone='error';detail='La nube rechazó solicitudes por cuota excedida. Los saldos mostrados pueden estar desactualizados. Conserva este equipo y usa Rescatar créditos del equipo. Revisa la cuota en Firebase; los reintentos automáticos se espacian al menos cinco minutos.';}
   else if(syncRefreshInProgress){label='Actualizando desde la nube';detail='Revisando cambios de otros equipos. Las operaciones locales siguen guardadas.';}
   else if(errors){label='Hay operaciones por revisar';tone='error';detail=`${errors} operación(es) con error. Permanecen guardadas en la cola; revisa el detalle antes de reintentar.`;}
   else if(states.some(item=>item.state==='error')){label='Actualización incompleta';tone='error';detail='No se pudieron actualizar todos los datos de la nube. Puedes seguir trabajando con los datos locales.';}
@@ -3458,6 +3468,23 @@ async function syncNow(onlyErrors=false,operationId=null){
 }
 function retrySyncOperation(id){return syncNow(true,id);}
 
+let creditRescueInProgress=false;
+async function downloadCreditRescue(){
+  if(creditRescueInProgress) return;
+  creditRescueInProgress=true;const button=$('#btn-credit-rescue'),label=button?.textContent;
+  if(button){button.disabled=true;button.textContent='Preparando rescate…';}
+  try{
+    await allowInterfacePaint();
+    const report=await TiendaCreditRescue.collect({state:STATE,ops:pendingOps,storage:localStorage,
+      openDatabase:()=>cloudDeadline(POSStorage.open(),10000),
+      diagnostics:{deviceId:localStorage.getItem(DEVICE_ID_KEY),workMode:getWorkMode(),stateRevision,savedRevision,cloudConnectionError,cloudPreparationError,syncCollectionStates,cloudQuotaRetryAt}});
+    const encoded=await TiendaCreditRescue.encode(report),url=URL.createObjectURL(encoded.blob),link=document.createElement('a');
+    link.href=url;link.download='TiendaSmart_rescate_creditos_'+todayYMD()+'_'+Date.now()+encoded.extension;link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+    showToast(report.complete?'Rescate descargado. Las cuentas y saldos no se modificaron.':'Rescate parcial descargado; incluye el detalle de las lecturas que fallaron.',6000);
+  }catch(error){alert('No se pudo exportar el rescate: '+String(error.message||error));}
+  finally{creditRescueInProgress=false;if(button){button.disabled=false;button.textContent=label;}}
+}
 async function downloadDataBackup(){
   try{
     const backup = window.POSStorage ?await POSStorage.createBackup(STATE,pendingOps,{deviceId:getDeviceId(),workMode:getWorkMode(),syncReceipts}):{createdAt:new Date().toISOString(),state:STATE,pendingOps};
@@ -9292,7 +9319,7 @@ let pwaRegistrationPromise=null,appStarted=false;
 function registerPWA(){
   if(pwaRegistrationPromise) return pwaRegistrationPromise;
   if(!('serviceWorker' in navigator)||!/^https?:$/.test(location.protocol)) return Promise.resolve(false);
-  pwaRegistrationPromise=navigator.serviceWorker.register('./service-worker.js?v=20261125-minute-v10',{scope:'./',updateViaCache:'none'})
+  pwaRegistrationPromise=navigator.serviceWorker.register('./service-worker.js?v=20261223-credit-rescue-v11',{scope:'./',updateViaCache:'none'})
     .then(()=>true).catch(error=>{console.warn('Service worker',error);pwaRegistrationPromise=null;return false;});
   return pwaRegistrationPromise;
 }
