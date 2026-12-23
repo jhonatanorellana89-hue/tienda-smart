@@ -205,7 +205,11 @@
     const receipts=await getMeta('syncReceiptLogV1'),lastSale=await getMeta('lastLocalSaleV1');
     return {state,ops,receipts:Array.isArray(receipts)?receipts:[],lastSale,authoritative,queueAuthoritative:true};
   }
-  window.POSStorage={DB_NAME,DB_VERSION,supportsChangedRows:true,open:openDb,initialize,loadState,saveState:state=>commit(state),scheduleStateSave,flushState,
+  async function getCreditMonthEvidence(projectId){
+    const db=await openDb();const rows=await requestResult(db.transaction('meta').objectStore('meta').getAll());
+    return rows.filter(row=>String(row.key||'').startsWith('creditMonthEvidenceV1:'+projectId+':')&&row.value?.projectId===projectId).map(row=>row.value);
+  }
+  window.POSStorage={getCreditMonthEvidence,DB_NAME,DB_VERSION,supportsChangedRows:true,open:openDb,initialize,loadState,saveState:state=>commit(state),scheduleStateSave,flushState,
     loadPendingOps,savePendingOps:(ops,receipts)=>commit(null,ops,receipts),acknowledgePendingOps,schedulePendingSave,setMeta,getMeta,commit,cancelScheduled,settleWrites:()=>writeChain,
     createBackup:async(state,ops,extra)=>({format:'TIENDASMART_BACKUP_V2',createdAt:new Date().toISOString(),state:clone(state||{}),pendingOps:clone(ops||[]),meta:clone(extra||{})})};
 })();

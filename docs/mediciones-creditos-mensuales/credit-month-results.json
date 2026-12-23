@@ -1,0 +1,22 @@
+{
+  "passed": 15,
+  "tests": [
+    "mes se calcula en hora Colombia y respeta límites de UTC y Timestamp",
+    "créditos de cuenta archivada se ven por mes sin reactivar ni alterar saldo o stock",
+    "guardar y recargar rescate conserva evidencia separada de ventas, cuentas y envíos",
+    "anulaciones y cambios locales prevalecen sobre la copia antigua del respaldo",
+    "archivo de otro proyecto, mes, estado inválido o IDs repetidos se rechaza",
+    "fallo de escritura no reemplaza evidencia anterior ni presenta copia como guardada",
+    "reimportar no duplica y un respaldo posterior conserva su anulación como evidencia",
+    "respaldo normal incluye la evidencia y mantiene los movimientos operativos separados",
+    "error al leer evidencia no bloquea respaldo normal de datos actuales",
+    "rescate extendido incluye copia mensual y no expone personal o PIN",
+    "interfaz revisa archivo antes de guardar y muestra nombres como texto sin ejecutar HTML",
+    "lector acepta gzip mensual y rechaza archivos grandes antes de leer su contenido",
+    "vista mensual pagina 100 créditos sin perderlos ni cambiar el total del mes",
+    "índice mensual evita recorrer fechas de 35000 ventas pagadas y se actualiza con nuevos créditos",
+    "respuestas de otro mes y metadatos dañados no ocultan registros locales ni fallan la pantalla"
+  ],
+  "errors": [],
+  "externalRequests": 0
+}

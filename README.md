@@ -21,7 +21,7 @@ Las bibliotecas siguen en `libs` y la PWA las conserva para uso sin conexión.
 
 Los demás archivos, incluidos los logotipos y bibliotecas, deben conservarse.
 En esta actualización se eliminan `libs/html2canvas-1.4.1.min.js` y
-`libs/jspdf-2.5.1.umd.min.js`. El Service Worker v12 deja de incluirlos en la caché.
+`libs/jspdf-2.5.1.umd.min.js`. El Service Worker v13 deja de incluirlos en la caché.
 No es necesario instalar Node ni ejecutar una compilación para publicar esta copia:
 el CSS ya está generado. No borrar los datos del sitio ni desinstalar la PWA.
 Antes de actualizar una caja real, exportar su respaldo JSON desde Sincronización.
@@ -60,7 +60,10 @@ sincronización y tareas largas. Conserva hasta 500 muestras en memoria; no env�
 telemetría ni guarda datos del negocio. Sin ese parámetro no instala observadores.
 El consumo de memoria sólo aparece si el navegador expone `performance.memory`.
 
-La actualización actual se documenta en `docs/LECTURAS-CONTROLADAS.md`.
+La actualización actual se documenta en `docs/CREDITOS-POR-MES.md`.
+El visor mensual conserva por separado los créditos del equipo y la evidencia
+de rescates, sin cambiar saldos, cuentas, stock ni cola de envíos.
+Las consultas controladas de v12 se documentan en `docs/LECTURAS-CONTROLADAS.md`.
 Las consultas automáticas conservan el día de caja y limitan el archivo reciente;
 el historial antiguo se consulta por páginas explícitas. Las pausas por cuota
 de lectura y escritura se conservan por separado.

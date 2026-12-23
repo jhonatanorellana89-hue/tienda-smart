@@ -29,6 +29,7 @@
 <script src="./pos-offline.js"></script>
 <script src="./credit-rescue.js"></script>
 <script src="./cloud-read-policy.js"></script>
+<script src="./credit-month.js"></script>
 
 <style>
   :root{
@@ -1655,6 +1656,7 @@
       <button class="btn-primary">Agregar</button>
     </form>
 
+    <button id="btn-credit-month" type="button" onclick="requireStockAccess(openCreditMonth)" class="px-3 py-2 border rounded mb-3">Créditos por mes y rescate</button>
     <div id="clients-list" style="max-height:50vh;overflow:auto"></div>
   </div>
 </div>
@@ -3537,14 +3539,16 @@ async function downloadCreditRescue(){
 }
 async function downloadDataBackup(){
   try{
-    const backup = window.POSStorage ?await POSStorage.createBackup(STATE,pendingOps,{deviceId:getDeviceId(),workMode:getWorkMode(),syncReceipts}):{createdAt:new Date().toISOString(),state:STATE,pendingOps};
+    let creditMonthEvidence=[],creditMonthEvidenceError='';
+    try{if(window.POSStorage?.getCreditMonthEvidence) creditMonthEvidence=await POSStorage.getCreditMonthEvidence(firebaseConfig.projectId);}catch(error){creditMonthEvidenceError=String(error.message||error);}
+    const backup = window.POSStorage ?await POSStorage.createBackup(STATE,pendingOps,{deviceId:getDeviceId(),workMode:getWorkMode(),syncReceipts,creditMonthEvidence,creditMonthEvidenceError}):{createdAt:new Date().toISOString(),state:STATE,pendingOps};
     const blob = new Blob([JSON.stringify(backup,null,2)],{type:'application/json'});
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
     link.download = `TiendaSmart_respaldo_${todayYMD()}_${Date.now()}.json`;
     link.click();
     setTimeout(()=>URL.revokeObjectURL(link.href),1000);
-    showToast('Respaldo JSON exportado');
+    showToast(creditMonthEvidenceError?'Respaldo JSON exportado; no se pudo leer la copia mensual de rescate. Conserva su archivo original.':'Respaldo JSON exportado');
   }catch(error){ alert('No se pudo exportar el respaldo: '+(error.message||error)); }
 }
 
@@ -3578,6 +3582,7 @@ function scheduleRenderAll(delay = 40){
 
 function renderAll(){
   if(criticalWriteDepth&&saleSubmitInProgress){renderAllTimer=0;scheduleRenderAll(40);return;}
+  window.TiendaCreditMonth?.scheduleRender();
   renderLocalSaleReceipt();
   if(renderAllTimer){ clearTimeout(renderAllTimer); renderAllTimer = 0; }
   if(isElementVisible('tab-home')) renderDashboard(true);
@@ -9379,7 +9384,7 @@ let pwaRegistrationPromise=null,appStarted=false;
 function registerPWA(){
   if(pwaRegistrationPromise) return pwaRegistrationPromise;
   if(!('serviceWorker' in navigator)||!/^https?:$/.test(location.protocol)) return Promise.resolve(false);
-  pwaRegistrationPromise=navigator.serviceWorker.register('./service-worker.js?v=20261224-low-reads-v12',{scope:'./',updateViaCache:'none'})
+  pwaRegistrationPromise=navigator.serviceWorker.register('./service-worker.js?v=20261224-credit-month-v13',{scope:'./',updateViaCache:'none'})
     .then(()=>true).catch(error=>{console.warn('Service worker',error);pwaRegistrationPromise=null;return false;});
   return pwaRegistrationPromise;
 }
